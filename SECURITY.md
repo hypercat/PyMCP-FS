@@ -42,6 +42,9 @@ Out of scope:
 
 - Consequences of an operator deliberately allowing a sensitive directory. If
   you pass `--directories /`, the server will honor that.
+- Exposing the HTTP transport (`--transport streamable-http`) on a routable
+  interface without an authenticating proxy in front of it. That transport has
+  no authentication of its own, which is why `--host` defaults to loopback.
 - The behavior of the MCP client, or of the model driving it.
 - Denial of service through very large files or deeply nested directory trees.
 
