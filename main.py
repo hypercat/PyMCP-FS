@@ -685,49 +685,109 @@ for tool_name in ["read_file", "read_multiple_files", "write_file", "edit_file",
                   "search_files", "get_file_info", "list_allowed_directories"]:
     logger.debug(f"  - {tool_name}")
 
-def main():
-    global allowed_directories
-    
-    # Parse command line arguments properly
+def _port_number(value: str) -> int:
+    """argparse type for a TCP port, rejected with a readable message."""
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"{value!r} is not an integer")
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError(f"port must be between 1 and 65535, got {port}")
+    return port
+
+
+def parse_args(argv: Optional[List[str]] = None) -> argparse.Namespace:
+    """Parse command line arguments.
+
+    Kept separate from :func:`main` so the transport wiring can be tested
+    without starting a server.
+    """
     parser = argparse.ArgumentParser(description="Secure MCP Filesystem Server")
     parser.add_argument("-d", "--directories", nargs="+", required=True,
                         help="List of allowed directories")
     parser.add_argument("--log-file", type=str, help="Optional log file path")
-    parser.add_argument("--log-level", type=str, default="INFO", 
+    parser.add_argument("--log-level", type=str, default="INFO",
                        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
                        help="Logging level (default: INFO)")
-    
+    parser.add_argument("--transport", choices=["stdio", "streamable-http"], default="stdio",
+                        help="MCP transport to serve (default: stdio). 'stdio' speaks the "
+                             "protocol over stdin/stdout; 'streamable-http' serves it over "
+                             "HTTP on --host/--port.")
+    parser.add_argument("--host", type=str, default="127.0.0.1",
+                        help="Bind address for --transport streamable-http (default: 127.0.0.1). "
+                             "Ignored for stdio.")
+    parser.add_argument("--port", type=_port_number, default=8000,
+                        help="TCP port for --transport streamable-http (default: 8000). "
+                             "Ignored for stdio.")
+    parser.add_argument("--path", type=str, default="/mcp/",
+                        help="HTTP endpoint path for --transport streamable-http "
+                             "(default: /mcp/). Ignored for stdio.")
+    return parser.parse_args(argv)
+
+
+LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost"}
+
+
+def transport_kwargs(args: argparse.Namespace) -> Dict[str, Any]:
+    """Translate parsed arguments into ``FastMCP.run()`` keyword arguments.
+
+    stdio takes no transport arguments, and passing ``host``/``port`` to it
+    would be silently ignored, so only the HTTP transport gets them.
+    """
+    if args.transport == "stdio":
+        return {}
+    return {
+        "transport": args.transport,
+        "host": args.host,
+        "port": args.port,
+        "path": args.path,
+    }
+
+
+def main(argv: Optional[List[str]] = None):
+    global allowed_directories
+
+    args = parse_args(argv)
+
     try:
-        args = parser.parse_args()
-        
         # Setup logging with optional file output
         global logger
         logger = setup_logging(args.log_file, args.log_level)
-        
+
         logger.info("=== MCP Filesystem Server Starting ===")
         logger.info(f"Python version: {sys.version}")
         logger.info(f"Command line args: {sys.argv}")
-        
+
         logger.info("Processing allowed directories...")
         allowed_directories = [canonical_path(dir) for dir in args.directories]
         logger.info(f"Allowed directories (normalized): {allowed_directories}")
-        
+
         logger.info("Validating directories...")
         validate_allowed_directories(allowed_directories)
         logger.info("Directory validation completed successfully")
-        
+
         # Log FastMCP version if possible
         try:
             import fastmcp
             logger.info(f"FastMCP version: {getattr(fastmcp, '__version__', 'unknown')}")
         except Exception as e:
             logger.warning(f"Could not determine FastMCP version: {e}")
-        
-        logger.info("Starting MCP server initialization...")
-        logger.info("About to call mcp.run_async()...")
-        
-        logger.info("Calling mcp.run_async() - server should start accepting connections now")
-        mcp.run()
+
+        logger.info(f"Serving MCP over {args.transport}")
+        if args.transport == "stdio":
+            logger.info("Waiting for MCP messages on stdin...")
+        else:
+            endpoint = f"http://{args.host}:{args.port}{args.path}"
+            logger.info(f"Listening on {endpoint}")
+            if args.host not in LOOPBACK_HOSTS:
+                logger.warning(
+                    "The HTTP transport is unauthenticated: any client that can reach "
+                    f"{args.host}:{args.port} can read and write inside the allowed "
+                    "directories. Bind 127.0.0.1 or put the server behind an "
+                    "authenticating proxy."
+                )
+
+        mcp.run(**transport_kwargs(args))
         
     except KeyboardInterrupt:
         logger.info("Server interrupted by user (Ctrl+C)")

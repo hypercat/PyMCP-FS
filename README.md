@@ -23,6 +23,7 @@ It's inspired by this [example typescript implementation](https://github.com/mod
       * **`search_files`**: Recursively search for files and directories matching a pattern, with optional exclusion patterns.
       * **`get_file_info`**: Retrieve detailed metadata (size, timestamps, permissions) about files or directories. On Linux the reported creation time is the inode change time, which is all the platform exposes.
   * **Dynamic Allowed Directories:** Configurable via command-line arguments to specify exactly which directories the server can access.
+  * **Two Transports:** Serves over `stdio` by default; `--transport streamable-http` serves the same tools over HTTP for clients that cannot spawn a subprocess.
   * **Robust Logging:** Integrates comprehensive logging with support for different log levels and output to both `stderr` (for MCP compliance) and an optional rotating log file.
   * **Error Handling:** Provides detailed error messages for common issues like access denied, file not found, or permission errors.
   * **Line Ending Normalization:** Handles `\r\n` and `\n` line endings consistently for `edit_file` operations.
@@ -71,6 +72,10 @@ python3 main.py -d /path/to/allowed/dir1 /path/to/another/allowed/dir2 --log-lev
   * `-d`, `--directories`: **(Required)** One or more paths to directories that the server is allowed to access. You can specify multiple directories.
   * `--log-file`: **(Optional)** Path to a file where server logs will be written. Logs will rotate to prevent excessive file size.
   * `--log-level`: **(Optional)** Minimum logging level to output. Choices are `DEBUG`, `INFO`, `WARNING`, `ERROR`. Default is `INFO`.
+  * `--transport`: **(Optional)** Which MCP transport to serve. `stdio` (default) speaks the protocol over stdin/stdout. `streamable-http` serves it over HTTP instead.
+  * `--host`: **(Optional)** Bind address for `--transport streamable-http`. Default is `127.0.0.1`. Ignored for stdio.
+  * `--port`: **(Optional)** TCP port for `--transport streamable-http`. Default is `8000`. Ignored for stdio.
+  * `--path`: **(Optional)** Endpoint path for `--transport streamable-http`. Default is `/mcp/`. Ignored for stdio.
 
 **Example:**
 
@@ -81,6 +86,25 @@ uv run main.py -d ~/projects /tmp/data --log-level DEBUG --log-file mcp_debug.lo
 ```
 
 Once running, the server will listen for MCP messages on its standard input (`stdin`) and respond on its standard output (`stdout`).
+
+### Serving over HTTP instead of stdio
+
+Clients that cannot spawn a subprocess - a container, a remote host, a web
+client - can talk to the same server over streamable HTTP:
+
+```bash
+uv run main.py -d ~/projects --transport streamable-http --host 127.0.0.1 --port 8000
+```
+
+The endpoint is `http://127.0.0.1:8000/mcp/` by default; `--path` changes it.
+The tool surface is identical to the stdio mode — same tools, same
+allowed-directory confinement.
+
+The HTTP transport has **no authentication of its own**. `--host` defaults to
+`127.0.0.1` for that reason. If you bind a routable address the server logs a
+warning and you should put it behind a proxy that authenticates requests:
+anything that can reach the port can read and write anywhere inside the
+allowed directories.
 
 ### Running the tests
 
@@ -94,6 +118,10 @@ uv run pytest
 
 `tests/test_path_confinement.py` covers the allowed-directory boundary
 specifically, including the sibling-prefix and aliased-directory cases.
+
+`tests/test_transport.py` covers transport selection: stdio stays the default,
+the HTTP flags reach `FastMCP.run()`, and a server started with
+`--transport streamable-http` is queried over the wire with an MCP client.
 
 `test_mcp_server.py` doubles as an integration check and a debugging aid. It
 launches `main.py` as a subprocess, performs the MCP `initialize` handshake
